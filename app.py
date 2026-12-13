@@ -129,7 +129,7 @@ st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 # -----------------------------------------------------------------------------
 # SECURE GEMINI CLIENT & MODEL FALLBACK HELPER
 # -----------------------------------------------------------------------------
-GEMINI_MODELS = ["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"]
+GEMINI_MODELS = ["gemini-2.5-flash-lite", "gemini-3.1-flash-lite-preview", "gemini-2.5-pro"]
 
 def get_gemini_client():
     api_key = None
@@ -651,7 +651,6 @@ with tab1:
 
         st.subheader(f"Structured Trial Registry Table (Records {start_num}–{end_num} of {total_available:,} Global Trials)")
 
-        # Instant in-table keyword filter
         table_filter = st.text_input(
             "Filter current batch by keyword (Sponsor, Drug, Country, Phase, or NCT ID):",
             value="",
@@ -672,7 +671,6 @@ with tab1:
             height=360,
         )
 
-        # Pagination + Export Controls
         pg1, pg2, pg3, pg4 = st.columns([1.1, 1.1, 1.3, 1.3])
         with pg1:
             if st.button("⬅️ Previous Batch", disabled=(page_idx == 0), use_container_width=True):
