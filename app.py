@@ -103,7 +103,30 @@ CUSTOM_CSS = """
     }
     .pill {
         display: inline-block;
-        # -----------------------------------------------------------------------------
+        font-size: 0.74rem;
+        font-weight: 600;
+        padding: 2px 9px;
+        border-radius: 999px;
+        margin-right: 6px;
+        margin-bottom: 4px;
+    }
+    .pill-green { background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.35); }
+    .pill-amber { background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.35); }
+    .pill-red   { background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.35); }
+    .pill-blue  { background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); }
+    .footer-note {
+        text-align: center;
+        color: #64748b;
+        font-size: 0.82rem;
+        margin-top: 2.5rem;
+        padding-top: 1rem;
+        border-top: 1px solid #1e293b;
+    }
+</style>
+"""
+st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
+
+# -----------------------------------------------------------------------------
 # SECURE GEMINI CLIENT & AUTO-MODEL DISCOVERY HELPER
 # -----------------------------------------------------------------------------
 PREFERRED_MODELS = [
@@ -133,7 +156,6 @@ def get_gemini_client():
 
 def generate_json_with_fallback(client, prompt: str, temperature: float = 0.2):
     errors = []
-    # Auto-discover live available generateContent models for this API key
     candidate_models = list(PREFERRED_MODELS)
     try:
         for m in client.models.list():
@@ -160,32 +182,6 @@ def generate_json_with_fallback(client, prompt: str, temperature: float = 0.2):
             errors.append(f"{model_name}: {exc}")
             continue
     return None, " | ".join(errors[:2])
-
-    if api_key and GENAI_AVAILABLE:
-        try:
-            return genai.Client(api_key=api_key)
-        except Exception:
-            return None
-    return None
-
-
-def generate_json_with_fallback(client, prompt: str, temperature: float = 0.2):
-    last_err = ""
-    for model_name in GEMINI_MODELS:
-        try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=temperature,
-                ),
-            )
-            return json.loads(response.text), None
-        except Exception as exc:
-            last_err = str(exc)
-            continue
-    return None, last_err
 
 # -----------------------------------------------------------------------------
 # GLOBAL DATA FETCHERS WITH PAGINATION (ACCESS ALL 12,000+ RECORDS)
@@ -389,12 +385,54 @@ def check_pubmed_publication(nct_id: str):
         return {"found": False}
 
 # -----------------------------------------------------------------------------
-# GEMINI AI ANALYSIS HELPERS
+# DETERMINISTIC ANALYTICS BACKUP + GEMINI AI SYNTHESIS
 # -----------------------------------------------------------------------------
+def build_deterministic_synthesis(trials: list, query_context: str) -> dict:
+    """Instant, zero-error statistical clinical brief if Gemini API quota/model is unavailable."""
+    df_tmp = pd.DataFrame(trials)
+    total_n = len(df_tmp)
+    recruiting_n = int((df_tmp["Status"] == "RECRUITING").sum())
+    completed_n = int((df_tmp["Status"] == "COMPLETED").sum())
+    stopped_df = df_tmp[df_tmp["Status"].isin(["TERMINATED", "WITHDRAWN", "SUSPENDED"])]
+    total_subjects = int(df_tmp["Enrollment"].sum())
+    avg_subjects = int(df_tmp["Enrollment"].mean()) if total_n else 0
+    top_phase = df_tmp["Phase"].value_counts().index[0] if not df_tmp.empty else "N/A"
+    top_sponsor = df_tmp["Sponsor"].value_counts().index[0] if not df_tmp.empty else "N/A"
+    countries = sorted({c for clist in df_tmp["Countries Raw"] for c in clist})
+
+    reasons = [r for r in stopped_df["Why Stopped"].tolist() if r]
+    if stopped_df.empty:
+        failure_msg = "No trials in this batch were terminated or withdrawn early."
+    elif reasons:
+        failure_msg = f"{len(stopped_df)} trial(s) stopped early. Reported reasons include: {'; '.join(reasons[:2])}."
+    else:
+        failure_msg = f"{len(stopped_df)} trial(s) were terminated/withdrawn early without detailed public sponsor notes."
+
+    return {
+        "executive_summary": (
+            f"Analyzed {total_n} global clinical trials for '{query_context}' spanning {len(countries)} countries "
+            f"and {total_subjects:,} total enrolled subjects. Currently, {completed_n} studies are completed and "
+            f"{recruiting_n} are actively recruiting participants, with '{top_phase}' representing the dominant trial stage."
+        ),
+        "key_findings": [
+            f"Average sample size across retrieved trials is {avg_subjects:,} participants per study.",
+            f"Leading research sponsor in this cohort: {top_sponsor}.",
+            f"Geographic footprint spans {len(countries)} countries including {', '.join(countries[:4]) if countries else 'multiple global sites'}.",
+            f"Active recruitment status: {recruiting_n} recruiting vs. {completed_n} completed trials.",
+        ],
+        "failure_autopsy": failure_msg,
+        "research_gap": (
+            "Cross-check completed trials in the Truth-Gap tab to verify whether results have been published in peer-reviewed journals, "
+            "and filter by specific countries to identify regional representation gaps."
+        ),
+    }
+
+
 def run_gemini_synthesis(trials: list, query_context: str):
     client = get_gemini_client()
+    fallback_brief = build_deterministic_synthesis(trials, query_context)
     if not client:
-        return None, "AI Synthesis is in standby mode (add GEMINI_API_KEY in Streamlit Secrets to enable deep AI synthesis)."
+        return fallback_brief, "Showing automated statistical synthesis (add GEMINI_API_KEY in Secrets for deep LLM narrative)."
 
     compact_records = [
         {
@@ -424,9 +462,21 @@ Data:
 {json.dumps(compact_records)}
 """
     parsed, err = generate_json_with_fallback(client, prompt, temperature=0.2)
-    if parsed:
+    if parsed and isinstance(parsed, dict) and "executive_summary" in parsed:
         return parsed, None
-    return None, f"AI synthesis note: {err}"
+    return fallback_brief, f"Showing statistical clinical brief (AI API fallback active: {err})"
+
+
+def parse_age_years(age_str: str):
+    if not age_str or age_str == "N/A":
+        return None
+    m = re.search(r"(\d+)", str(age_str))
+    if not m:
+        return None
+    val = int(m.group(1))
+    if "month" in str(age_str).lower():
+        return round(val / 12.0, 1)
+    return val
 
 
 def run_eligibility_matcher(trials: list, age: int, gender: str, profile_notes: str):
@@ -434,16 +484,29 @@ def run_eligibility_matcher(trials: list, age: int, gender: str, profile_notes: 
     recruiting = [t for t in trials if t["Status"] in ("RECRUITING", "NOT_YET_RECRUITING", "ENROLLING_BY_INVITATION")]
     target_trials = recruiting[:10] if recruiting else trials[:8]
 
+    rule_results = []
+    for t in target_trials:
+        min_a = parse_age_years(t["Min Age"])
+        max_a = parse_age_years(t["Max Age"])
+        sex_req = (t["Sex"] or "ALL").upper()
+        age_ok = (min_a is None or age >= min_a) and (max_a is None or age <= max_a)
+        sex_ok = (sex_req == "ALL" or sex_req == gender.upper())
+
+        if not age_ok or not sex_ok:
+            verdict = "Not Eligible"
+            reason = f"Protocol requires Sex: {sex_req}, Age: {t['Min Age']} to {t['Max Age']} (Candidate: {age} yrs, {gender})."
+        else:
+            verdict = "Needs Lab Check"
+            reason = f"Matches Age ({t['Min Age']}–{t['Max Age']}) & Sex ({sex_req}). Verify clinical lab inclusion criteria in protocol."
+        rule_results.append({
+            "nct_id": t["NCT ID"],
+            "title": t["Title"],
+            "verdict": verdict,
+            "reason": reason,
+        })
+
     if not client:
-        return [
-            {
-                "nct_id": t["NCT ID"],
-                "title": t["Title"],
-                "verdict": "Review Protocol",
-                "reason": f"Age window: {t['Min Age']} to {t['Max Age']} | Sex: {t['Sex']}. Verify lab criteria in protocol.",
-            }
-            for t in target_trials
-        ]
+        return rule_results
 
     payload = [
         {
@@ -471,7 +534,9 @@ Trials:
 {json.dumps(payload)}
 """
     parsed, _ = generate_json_with_fallback(client, prompt, temperature=0.1)
-    return parsed if isinstance(parsed, list) else []
+    if isinstance(parsed, list) and parsed:
+        return parsed
+    return rule_results
 
 
 def generate_bibtex(trials: list) -> str:
@@ -583,7 +648,7 @@ if "trials_data" not in st.session_state or st.session_state.get("trigger_fetch"
         st.session_state["last_query"] = f"{condition_input} {intervention_input} {country_input or 'Worldwide'}".strip()
 
         if trials_list and enable_ai:
-            with st.spinner("Synthesizing global evidence with Gemini AI..."):
+            with st.spinner("Synthesizing global evidence..."):
                 ai_out, ai_warn = run_gemini_synthesis(trials_list, st.session_state["last_query"])
                 st.session_state["ai_synthesis"] = ai_out
                 st.session_state["ai_warning"] = ai_warn
@@ -661,7 +726,7 @@ with tab1:
             with col_b:
                 st.markdown("**Global Research Gap & Opportunity:**")
                 st.info(ai_synthesis.get("research_gap", "No major gaps flagged."))
-    elif ai_warning:
+    if ai_warning:
         st.caption(f"ℹ️ {ai_warning}")
 
     if not df.empty:
