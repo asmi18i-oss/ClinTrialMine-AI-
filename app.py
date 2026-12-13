@@ -103,43 +103,63 @@ CUSTOM_CSS = """
     }
     .pill {
         display: inline-block;
-        font-size: 0.74rem;
-        font-weight: 600;
-        padding: 2px 9px;
-        border-radius: 999px;
-        margin-right: 6px;
-        margin-bottom: 4px;
-    }
-    .pill-green { background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.35); }
-    .pill-amber { background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.35); }
-    .pill-red   { background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.35); }
-    .pill-blue  { background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); }
-    .footer-note {
-        text-align: center;
-        color: #64748b;
-        font-size: 0.82rem;
-        margin-top: 2.5rem;
-        padding-top: 1rem;
-        border-top: 1px solid #1e293b;
-    }
-</style>
-"""
-st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
-
+        # -----------------------------------------------------------------------------
+# SECURE GEMINI CLIENT & AUTO-MODEL DISCOVERY HELPER
 # -----------------------------------------------------------------------------
-# SECURE GEMINI CLIENT & MODEL FALLBACK HELPER
-# -----------------------------------------------------------------------------
-GEMINI_MODELS = ["gemini-2.5-flash-lite", "gemini-3.1-flash-lite-preview", "gemini-2.5-pro"]
+PREFERRED_MODELS = [
+    "gemini-3.1-flash-lite-preview",
+    "gemini-3.1-pro-preview",
+    "gemini-2.5-flash-lite",
+]
 
 def get_gemini_client():
     api_key = None
     try:
         if "GEMINI_API_KEY" in st.secrets:
-            api_key = st.secrets["GEMINI_API_KEY"]
+            api_key = str(st.secrets["GEMINI_API_KEY"])
     except Exception:
         pass
     if not api_key:
         api_key = os.environ.get("GEMINI_API_KEY")
+
+    if api_key and GENAI_AVAILABLE:
+        clean_key = api_key.strip().strip('"').strip("'")
+        try:
+            return genai.Client(api_key=clean_key)
+        except Exception:
+            return None
+    return None
+
+
+def generate_json_with_fallback(client, prompt: str, temperature: float = 0.2):
+    errors = []
+    # Auto-discover live available generateContent models for this API key
+    candidate_models = list(PREFERRED_MODELS)
+    try:
+        for m in client.models.list():
+            m_name = getattr(m, "name", "").replace("models/", "")
+            methods = getattr(m, "supported_generation_methods", []) or []
+            if m_name and "gemini" in m_name and ("generateContent" in methods or not methods):
+                if m_name not in candidate_models and "embedding" not in m_name and "imagen" not in m_name:
+                    candidate_models.append(m_name)
+    except Exception:
+        pass
+
+    for model_name in candidate_models[:6]:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=temperature,
+                ),
+            )
+            return json.loads(response.text), None
+        except Exception as exc:
+            errors.append(f"{model_name}: {exc}")
+            continue
+    return None, " | ".join(errors[:2])
 
     if api_key and GENAI_AVAILABLE:
         try:
