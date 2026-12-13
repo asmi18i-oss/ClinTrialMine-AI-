@@ -18,7 +18,7 @@ except Exception:
 # PAGE CONFIGURATION & MOBILE-RESPONSIVE PROFESSIONAL STYLING
 # -----------------------------------------------------------------------------
 st.set_page_config(
-    page_title="ClinTrialMine AI | Worldwide & WHO Clinical Intelligence",
+    page_title="ClinTrialMine AI | Historical to Present Global Clinical Engine",
     page_icon="🧬",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -202,11 +202,7 @@ def generate_json_with_fallback(prompt: str, temperature: float = 0.2):
     return None, None
 
 # -----------------------------------------------------------------------------
-# GLOBAL DATA FETCHERS:
-# 1. CLINICALTRIALS.GOV API V2 (WITH YEAR RANGE & PAGINATION)
-# 2. WHO ICTRP & NON-US GLOBAL REGISTRIES (CTRI, EUCTR, ISRCTN, CHICTR, JPRN)
-# 3. OPENALEX GLOBAL LITERATURE (YEAR-FILTERED)
-# 4. EUROPE PMC / PUBMED VERIFICATION
+# GLOBAL DATA FETCHERS (1800 TO PRESENT + CHRONOLOGICAL SORTING)
 # -----------------------------------------------------------------------------
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_clinical_trials(
@@ -216,6 +212,7 @@ def fetch_clinical_trials(
     status_filter: str,
     start_year: int,
     end_year: int,
+    oldest_first: bool = True,
     page_size: int = 50,
     page_token: str = "",
 ):
@@ -224,6 +221,7 @@ def fetch_clinical_trials(
         "format": "json",
         "pageSize": page_size,
         "countTotal": "true",
+        "sort": "StartDate:asc" if oldest_first else "StartDate:desc",
     }
     if condition.strip():
         params["query.cond"] = condition.strip()
@@ -295,6 +293,7 @@ def fetch_clinical_trials(
 
             parsed.append({
                 "NCT ID": nct_id,
+                "Start Date": start_date,
                 "Title": title,
                 "Status": overall_status,
                 "Phase": phase_str,
@@ -303,7 +302,6 @@ def fetch_clinical_trials(
                 "Interventions": interventions_str,
                 "Sponsor": lead_sponsor,
                 "Sponsor Type": sponsor_class,
-                "Start Date": start_date,
                 "Completion Date": comp_date,
                 "Why Stopped": why_stopped,
                 "Brief Summary": desc_mod.get("briefSummary", "No summary provided."),
@@ -330,16 +328,13 @@ def fetch_who_ictrp_and_global_registries(
     country: str,
     start_year: int,
     end_year: int,
+    oldest_first: bool = True,
     limit: int = 40,
 ):
-    """
-    Mines WHO ICTRP network registries (CTRI India, EU-CTR, ISRCTN, ChiCTR, JPRN, ACTRN)
-    and WHO clinical reports via Europe PMC & OpenAlex.
-    """
     base_terms = " ".join([p for p in [condition.strip(), intervention.strip(), country.strip()] if p])
     registry_query = (
         f'({base_terms}) AND ("WHO ICTRP" OR "World Health Organization" OR "CTRI/" OR '
-        f'"ISRCTN" OR "EUCTR" OR "ChiCTR" OR "JPRN" OR "ACTRN") AND '
+        f'"ISRCTN" OR "EUCTR" OR "ChiCTR" OR "JPRN" OR "ACTRN" OR "clinical trial") AND '
         f'FIRST_PDATE:[{start_year}-01-01 TO {end_year}-12-31]'
     )
     url = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
@@ -348,6 +343,7 @@ def fetch_who_ictrp_and_global_registries(
         "format": "json",
         "pageSize": limit,
         "resultType": "core",
+        "sort": "FIRST_PDATE_D asc" if oldest_first else "FIRST_PDATE_D desc",
     }
     rows = []
     total_hits = 0
@@ -363,12 +359,11 @@ def fetch_who_ictrp_and_global_registries(
             abstract = item.get("abstractText", "")
             combined_text = f"{title} {abstract}"
 
-            # Detect exact WHO ICTRP partner registry IDs
             reg_id_match = re.search(
                 r"\b(CTRI/\d{4}/\d+/\d+|ISRCTN\d+|EUCTR\d{4}-\d+-\d+|ChiCTR[A-Za-z0-9-]+|JPRN-[A-Za-z0-9-]+|ACTRN\d+|DRKS\d+|KCT\d+|TCTR\d+)\b",
                 combined_text,
             )
-            reg_id = reg_id_match.group(1) if reg_id_match else "WHO / Global Report"
+            reg_id = reg_id_match.group(1) if reg_id_match else "WHO / Historical Archive"
 
             if reg_id.startswith("CTRI"):
                 network = "🇮🇳 CTRI (India WHO Network)"
@@ -385,7 +380,7 @@ def fetch_who_ictrp_and_global_registries(
             elif "world health organization" in combined_text.lower() or "who" in title.lower():
                 network = "🌐 WHO Clinical Report / Guideline"
             else:
-                network = "🌍 WHO ICTRP Partner Network"
+                network = "📜 Europe PMC / Historical Trial"
 
             doi = item.get("doi", "")
             pmid = item.get("pmid", "")
@@ -401,7 +396,7 @@ def fetch_who_ictrp_and_global_registries(
                 "WHO / Registry ID": reg_id,
                 "Registry Network": network,
                 "Study / Report Title": title,
-                "Journal / Source": item.get("journalTitle", "WHO / International Biomedical Source"),
+                "Journal / Source": item.get("journalTitle", "WHO / International Biomedical Archive"),
                 "Citations": item.get("citedByCount", 0),
                 "Record Link": link,
             })
@@ -418,6 +413,7 @@ def fetch_openalex_global_trials(
     country: str,
     start_year: int,
     end_year: int,
+    oldest_first: bool = True,
     limit: int = 50,
     page: int = 1,
 ):
@@ -432,7 +428,7 @@ def fetch_openalex_global_trials(
         "filter": f"publication_year:{start_year}-{end_year}",
         "per-page": limit,
         "page": page,
-        "sort": "publication_date:desc",
+        "sort": "publication_date:asc" if oldest_first else "publication_date:desc",
     }
     try:
         r = requests.get(url, params=params, timeout=18)
@@ -451,7 +447,7 @@ def fetch_openalex_global_trials(
                 .get("source", {})
                 .get("display_name", "International Journal / Registry")
                 if w.get("primary_location") and w.get("primary_location").get("source")
-                else "Global Repository"
+                else "Global Historical Repository"
             )
             authorships = w.get("authorships", [])
             countries_found = sorted(list({
@@ -546,7 +542,7 @@ def build_deterministic_synthesis(trials: list, query_context: str) -> dict:
         "failure_autopsy": failure_msg,
         "research_gap": (
             "Cross-check completed trials in the Truth-Gap tab to verify whether results have been published in peer-reviewed journals, "
-            "and inspect the WHO ICTRP tab for regional non-US registry trials (CTRI, EU-CTR, ISRCTN)."
+            "and inspect the WHO ICTRP & Historical Archives tab for 1800–2026 global records."
         ),
     }
 
@@ -556,6 +552,7 @@ def run_gemini_synthesis(trials: list, query_context: str):
     compact_records = [
         {
             "nct_id": t["NCT ID"],
+            "start_date": t["Start Date"],
             "title": t["Title"],
             "status": t["Status"],
             "phase": t["Phase"],
@@ -572,7 +569,7 @@ def run_gemini_synthesis(trials: list, query_context: str):
     prompt = f"""
 You are a senior global clinical research analyst. Analyze these verified worldwide ClinicalTrials.gov records for query: "{query_context}".
 Return a strict JSON object with these keys:
-1. "executive_summary": 3-4 crisp sentences summarizing the global clinical landscape, dominant therapies, geographic spread, and trial maturity.
+1. "executive_summary": 3-4 crisp sentences summarizing the global clinical landscape, historical progression, dominant therapies, and geographic spread.
 2. "key_findings": list of 4 concise bullet points highlighting sample size trends, leading global sponsors, and primary clinical endpoints.
 3. "failure_autopsy": 2-3 sentences analyzing any TERMINATED/WITHDRAWN/SUSPENDED trials (or noting if none stopped early).
 4. "research_gap": 2 sentences identifying what is still under-studied globally in these trials.
@@ -678,11 +675,12 @@ def generate_bibtex(trials: list) -> str:
 st.markdown(
     """
     <div class="hero-box">
-        <div class="hero-badge">WORLDWIDE & WHO CLINICAL INTELLIGENCE ENGINE • v1.2.0</div>
+        <div class="hero-badge">HISTORICAL TO PRESENT GLOBAL CLINICAL ENGINE (1800–2026) • v1.3.0</div>
         <div class="hero-title">🧬 ClinTrialMine AI — Global Edition</div>
         <p class="hero-sub">
-            Real-time clinical trial mining across <b>ClinicalTrials.gov</b>, <b>WHO ICTRP Partner Registries</b>
-            (CTRI India, EU-CTR, ISRCTN, ChiCTR, JPRN), <b>OpenAlex (250M+ Works)</b> & <b>Europe PMC / PubMed</b>.
+            End-to-end historical and real-time clinical intelligence (<b>1800 to Present</b>) across
+            <b>ClinicalTrials.gov</b>, <b>WHO ICTRP Partner Registries</b> (CTRI, EU-CTR, ISRCTN, ChiCTR, JPRN),
+            <b>OpenAlex (250M+ Works)</b> & <b>Europe PMC / PubMed</b>.
         </p>
     </div>
     """,
@@ -698,7 +696,7 @@ if "current_page_idx" not in st.session_state:
     st.session_state["current_page_idx"] = 0
 
 # -----------------------------------------------------------------------------
-# WORLDWIDE SEARCH & YEAR-RANGE FILTER BAR
+# WORLDWIDE SEARCH, FULL HISTORICAL SPAN (1800-2026) & CHRONOLOGICAL ORDER BAR
 # -----------------------------------------------------------------------------
 with st.form("search_form", clear_on_submit=False):
     c1, c2, c3, c4 = st.columns([2.1, 1.7, 1.4, 1.3])
@@ -706,19 +704,19 @@ with st.form("search_form", clear_on_submit=False):
         condition_input = st.text_input(
             "Condition / Disease (Worldwide)",
             value="Type 2 Diabetes",
-            placeholder="e.g., Diabetes, Cancer, Malaria, Alzheimer, PCOS",
+            placeholder="e.g., Diabetes, Cancer, Malaria, Tuberculosis, PCOS",
         )
     with c2:
         intervention_input = st.text_input(
             "Drug / Intervention (Optional)",
             value="",
-            placeholder="e.g., Semaglutide, Metformin, Vaccine",
+            placeholder="e.g., Insulin, Metformin, Semaglutide",
         )
     with c3:
         country_input = st.text_input(
             "Country (Leave blank = Entire World)",
             value="",
-            placeholder="All World (or type India, Japan, Brazil...)",
+            placeholder="All World (or type India, Japan, UK...)",
         )
     with c4:
         status_input = st.selectbox(
@@ -727,22 +725,30 @@ with st.form("search_form", clear_on_submit=False):
             index=0,
         )
 
-    b1, b2, b3, b4, b5 = st.columns([1.0, 1.0, 1.1, 1.3, 2.6])
+    b1, b2, b3, b4, b5, b6 = st.columns([0.9, 0.9, 1.4, 0.9, 1.1, 2.3])
     with b1:
-        start_year_input = st.number_input("From Year", min_value=1980, max_value=2026, value=2000, step=1)
+        start_year_input = st.number_input("From Year", min_value=1800, max_value=2026, value=1800, step=1)
     with b2:
-        end_year_input = st.number_input("To Year", min_value=1980, max_value=2026, value=2026, step=1)
+        end_year_input = st.number_input("To Year", min_value=1800, max_value=2026, value=2026, step=1)
     with b3:
-        max_results = st.selectbox("Per Page", [25, 50, 100], index=1)
+        sort_order_input = st.selectbox(
+            "Timeline Order",
+            ["Oldest First (1800 → 2026)", "Newest First (2026 → 1800)"],
+            index=0,
+        )
     with b4:
-        enable_ai = st.checkbox("AI Deep Synthesis", value=True)
+        max_results = st.selectbox("Per Page", [25, 50, 100], index=1)
     with b5:
+        enable_ai = st.checkbox("AI Synthesis", value=True)
+    with b6:
         st.write("")
-        submitted = st.form_submit_button("🌍 Mine Worldwide & WHO Data", use_container_width=True, type="primary")
+        submitted = st.form_submit_button("🌍 Mine Full Timeline Data", use_container_width=True, type="primary")
 
 if start_year_input > end_year_input:
     st.warning("'From Year' cannot be greater than 'To Year'. Adjust the year filter.")
     st.stop()
+
+oldest_first_flag = sort_order_input.startswith("Oldest")
 
 if submitted:
     st.session_state["page_tokens"] = [""]
@@ -754,18 +760,18 @@ if "trials_data" not in st.session_state or st.session_state.get("trigger_fetch"
     page_idx = st.session_state["current_page_idx"]
     active_token = st.session_state["page_tokens"][page_idx]
 
-    with st.spinner(f"Mining ClinicalTrials.gov, WHO ICTRP & OpenAlex ({start_year_input}–{end_year_input}, Page {page_idx + 1})..."):
+    with st.spinner(f"Mining global archives ({start_year_input}–{end_year_input}, Page {page_idx + 1})..."):
         trials_list, total_available, next_tok, err_msg = fetch_clinical_trials(
             condition_input, intervention_input, country_input, status_input,
-            int(start_year_input), int(end_year_input), max_results, active_token
+            int(start_year_input), int(end_year_input), oldest_first_flag, max_results, active_token
         )
         who_rows, who_total = fetch_who_ictrp_and_global_registries(
             condition_input, intervention_input, country_input,
-            int(start_year_input), int(end_year_input), limit=40
+            int(start_year_input), int(end_year_input), oldest_first_flag, limit=40
         )
         openalex_rows, openalex_total = fetch_openalex_global_trials(
             condition_input, intervention_input, country_input,
-            int(start_year_input), int(end_year_input), limit=50, page=page_idx + 1
+            int(start_year_input), int(end_year_input), oldest_first_flag, limit=50, page=page_idx + 1
         )
         st.session_state["trials_data"] = trials_list
         st.session_state["total_available"] = total_available
@@ -814,7 +820,7 @@ total_patients = int(df["Enrollment"].sum()) if not df.empty else 0
 k1, k2, k3, k4, k5 = st.columns(5)
 kpis = [
     (k1, "ClinicalTrials.gov Hits", f"{total_available:,}"),
-    (k2, "WHO ICTRP & Reports", f"{who_total:,}"),
+    (k2, "WHO ICTRP & Archives", f"{who_total:,}"),
     (k3, "OpenAlex Global Works", f"{openalex_total:,}"),
     (k4, "Recruiting in Batch", f"{recruiting_count}"),
     (k5, "Enrolled Subjects", f"{total_patients:,}"),
@@ -833,7 +839,7 @@ st.write("")
 # -----------------------------------------------------------------------------
 tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "📋 Registry Matrix & Protocol",
-    "🌐 WHO ICTRP & Global Reports",
+    "🌐 WHO ICTRP & Historical Archives",
     "📊 Country & Phase Analytics",
     "🔬 Truth-Gap & Failure Autopsy",
     "🩺 Eligibility & Hospital Finder",
@@ -868,9 +874,9 @@ with tab1:
         st.subheader(f"Structured Trial Registry Table (Records {start_num}–{end_num} of {total_available:,} Global Trials)")
 
         table_filter = st.text_input(
-            "Filter current batch by keyword (Sponsor, Drug, Country, Phase, or NCT ID):",
+            "Filter current batch by keyword (Sponsor, Drug, Country, Phase, Year, or NCT ID):",
             value="",
-            placeholder="Type e.g. PHASE3, Pfizer, India, Metformin...",
+            placeholder="Type e.g. 1998, PHASE3, Pfizer, India, Insulin...",
         )
         filtered_df = df.copy()
         if table_filter.strip():
@@ -879,7 +885,7 @@ with tab1:
             )
             filtered_df = filtered_df[mask]
 
-        display_cols = ["NCT ID", "Title", "Status", "Phase", "Enrollment", "Interventions", "Sponsor", "Countries"]
+        display_cols = ["NCT ID", "Start Date", "Title", "Status", "Phase", "Enrollment", "Interventions", "Sponsor", "Countries"]
         st.dataframe(
             filtered_df[display_cols],
             use_container_width=True,
@@ -926,7 +932,7 @@ with tab1:
             selected_nct = st.selectbox(
                 "Select any trial to inspect full protocol, endpoints, and eligibility inside the app:",
                 options=filtered_df["NCT ID"].tolist(),
-                format_func=lambda x: f"{x} — {filtered_df.loc[filtered_df['NCT ID'] == x, 'Title'].values[0][:85]}...",
+                format_func=lambda x: f"{x} ({filtered_df.loc[filtered_df['NCT ID'] == x, 'Start Date'].values[0]}) — {filtered_df.loc[filtered_df['NCT ID'] == x, 'Title'].values[0][:75]}...",
             )
 
             row = filtered_df[filtered_df["NCT ID"] == selected_nct].iloc[0]
@@ -967,34 +973,33 @@ with tab1:
                 st.text_area("Protocol Criteria", value=row["Eligibility Criteria"], height=230, disabled=True, label_visibility="collapsed")
                 st.markdown(f"🔗 Official Registry Record: [{row['NCT ID']}]({row['Official URL']})")
 
-# === TAB 2: WHO ICTRP & GLOBAL LITERATURE ===
+# === TAB 2: WHO ICTRP & HISTORICAL ARCHIVES (1800 TO PRESENT) ===
 with tab2:
-    st.subheader(f"🌐 WHO ICTRP Partner Registries & WHO Clinical Reports ({who_total:,} Indexed Records)")
+    st.subheader(f"🌐 WHO ICTRP Partner Registries & Historical Archives ({who_total:,} Indexed Records, {int(start_year_input)}–{int(end_year_input)})")
     st.caption(
-        "Captures trials & clinical reports across WHO ICTRP primary registries: "
-        "CTRI (India), EU-CTR (Europe), ISRCTN (UK/Global), ChiCTR (China), JPRN (Japan), ANZCTR, and WHO Reports."
+        "Covers WHO ICTRP primary registries (CTRI India, EU-CTR, ISRCTN, ChiCTR, JPRN, ANZCTR) and historical Europe PMC / PubMed clinical records."
     )
     if who_rows:
         who_df = pd.DataFrame(who_rows)
         st.dataframe(who_df, use_container_width=True, hide_index=True, height=340)
         who_csv = who_df.to_csv(index=False).encode("utf-8")
         st.download_button(
-            "⬇️ Download WHO ICTRP & Reports CSV",
+            "⬇️ Download WHO ICTRP & Historical CSV",
             data=who_csv,
-            file_name=f"ClinTrialMine_WHO_ICTRP_{datetime.now().strftime('%Y%m%d')}.csv",
+            file_name=f"ClinTrialMine_WHO_Historical_{datetime.now().strftime('%Y%m%d')}.csv",
             mime="text/csv",
         )
     else:
         st.info("No WHO ICTRP registry records matched this narrow filter. Try broadening your condition or year range.")
 
     st.divider()
-    st.subheader(f"📚 OpenAlex Worldwide Peer-Reviewed Literature ({openalex_total:,} Works, {int(start_year_input)}–{int(end_year_input)})")
+    st.subheader(f"📚 OpenAlex Global Literature Archive ({openalex_total:,} Works, {int(start_year_input)}–{int(end_year_input)})")
     if openalex_rows:
         oa_df = pd.DataFrame(openalex_rows)
         st.dataframe(oa_df, use_container_width=True, hide_index=True, height=340)
         oa_csv = oa_df.to_csv(index=False).encode("utf-8")
         st.download_button(
-            "⬇️ Download Global Literature CSV",
+            "⬇️ Download OpenAlex Archive CSV",
             data=oa_csv,
             file_name=f"ClinTrialMine_OpenAlex_{datetime.now().strftime('%Y%m%d')}.csv",
             mime="text/csv",
@@ -1077,7 +1082,7 @@ with tab4:
 
         if not stopped_df.empty:
             st.dataframe(
-                stopped_df[["NCT ID", "Title", "Status", "Phase", "Enrollment", "Why Stopped", "Sponsor"]],
+                stopped_df[["NCT ID", "Start Date", "Title", "Status", "Phase", "Enrollment", "Why Stopped", "Sponsor"]],
                 use_container_width=True,
                 hide_index=True,
             )
@@ -1173,14 +1178,14 @@ with tab6:
             <div class="policy-card">
                 <h3 style="margin-top:0; color:#38bdf8;">🧬 About ClinTrialMine AI</h3>
                 <p>
-                    <b>ClinTrialMine AI (v1.2.0)</b> is an open-science clinical intelligence and automated
+                    <b>ClinTrialMine AI (v1.3.0)</b> is an open-science clinical intelligence and automated
                     literature-mining software platform built to help researchers, clinicians, students,
-                    and healthcare analysts discover and evaluate clinical trial evidence worldwide.
+                    and healthcare analysts discover historical and modern clinical evidence (1800–2026) worldwide.
                 </p>
                 <ul>
                     <li><b>Developer & Author:</b> Nafish Reyaz (AI Automation & Python SaaS Developer)</li>
                     <li><b>Verified ORCID iD:</b> <a href="https://orcid.org/0009-0006-6385-8700" target="_blank" style="color:#38bdf8;">0009-0006-6385-8700</a></li>
-                    <li><b>Official Data Sources:</b> U.S. NLM ClinicalTrials.gov API v2, WHO ICTRP Network Records (CTRI, EU-CTR, ISRCTN, ChiCTR, JPRN), OpenAlex Global Research Graph, and EMBL-EBI Europe PMC / PubMed.</li>
+                    <li><b>Official Data Sources:</b> U.S. NLM ClinicalTrials.gov API v2, WHO ICTRP Network Records (CTRI, EU-CTR, ISRCTN, ChiCTR, JPRN), OpenAlex Global Research Graph (1800–2026), and EMBL-EBI Europe PMC / PubMed.</li>
                     <li><b>Software License:</b> Open-Source under Apache License 2.0.</li>
                 </ul>
             </div>
@@ -1234,7 +1239,7 @@ with tab6:
 st.markdown(
     """
     <div class="footer-note">
-        <b>ClinTrialMine AI v1.2.0 (Global & WHO Edition)</b> • Developed by <b>Nafish Reyaz</b>
+        <b>ClinTrialMine AI v1.3.0 (Historical to Present Edition • 1800–2026)</b> • Developed by <b>Nafish Reyaz</b>
         (<a href="https://orcid.org/0009-0006-6385-8700" target="_blank" style="color:#38bdf8;">ORCID: 0009-0006-6385-8700</a>) •
         Powered by ClinicalTrials.gov API v2, WHO ICTRP Network, OpenAlex & Europe PMC • See <b>About, Privacy & Disclaimer</b> tab for full policy terms.
     </div>
