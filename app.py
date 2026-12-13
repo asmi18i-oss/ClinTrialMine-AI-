@@ -15,7 +15,7 @@ except Exception:
     GENAI_AVAILABLE = False
 
 # -----------------------------------------------------------------------------
-# PAGE CONFIGURATION & CLEAN PROFESSIONAL STYLING
+# PAGE CONFIGURATION & MOBILE-RESPONSIVE PROFESSIONAL STYLING
 # -----------------------------------------------------------------------------
 st.set_page_config(
     page_title="ClinTrialMine AI | Worldwide Clinical Intelligence Engine",
@@ -27,7 +27,7 @@ st.set_page_config(
 CUSTOM_CSS = """
 <style>
     .block-container {
-        padding-top: 1.4rem;
+        padding-top: 1.2rem;
         padding-bottom: 2.5rem;
         max-width: 1240px;
     }
@@ -35,8 +35,8 @@ CUSTOM_CSS = """
         background: linear-gradient(135deg, #0b132b 0%, #1c2541 55%, #1f4068 100%);
         border: 1px solid #2b4c7e;
         border-radius: 14px;
-        padding: 1.5rem 1.8rem;
-        margin-bottom: 1.2rem;
+        padding: 1.4rem 1.6rem;
+        margin-bottom: 1.1rem;
         color: #f8fafc;
     }
     .hero-badge {
@@ -44,7 +44,7 @@ CUSTOM_CSS = """
         background: rgba(56, 189, 248, 0.16);
         color: #38bdf8;
         border: 1px solid rgba(56, 189, 248, 0.4);
-        font-size: 0.78rem;
+        font-size: 0.76rem;
         font-weight: 600;
         padding: 3px 10px;
         border-radius: 999px;
@@ -52,14 +52,14 @@ CUSTOM_CSS = """
         margin-bottom: 0.45rem;
     }
     .hero-title {
-        font-size: 1.95rem;
+        font-size: 1.85rem;
         font-weight: 800;
         margin: 0.1rem 0 0.35rem 0;
         color: #ffffff;
         letter-spacing: -0.3px;
     }
     .hero-sub {
-        font-size: 0.96rem;
+        font-size: 0.94rem;
         color: #cbd5e1;
         margin: 0;
         line-height: 1.5;
@@ -68,18 +68,19 @@ CUSTOM_CSS = """
         background: #0f172a;
         border: 1px solid #1e293b;
         border-radius: 12px;
-        padding: 0.95rem 1.1rem;
+        padding: 0.85rem 1rem;
+        margin-bottom: 0.5rem;
         text-align: left;
     }
     .kpi-label {
-        font-size: 0.76rem;
+        font-size: 0.74rem;
         color: #94a3b8;
         text-transform: uppercase;
         letter-spacing: 0.5px;
-        margin-bottom: 0.25rem;
+        margin-bottom: 0.2rem;
     }
     .kpi-value {
-        font-size: 1.5rem;
+        font-size: 1.42rem;
         font-weight: 700;
         color: #f8fafc;
     }
@@ -126,8 +127,10 @@ CUSTOM_CSS = """
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
 # -----------------------------------------------------------------------------
-# SECURE GEMINI CLIENT INITIALIZATION (READS ONLY FROM SECRETS / ENV)
+# SECURE GEMINI CLIENT & MODEL FALLBACK HELPER
 # -----------------------------------------------------------------------------
+GEMINI_MODELS = ["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"]
+
 def get_gemini_client():
     api_key = None
     try:
@@ -145,11 +148,37 @@ def get_gemini_client():
             return None
     return None
 
+
+def generate_json_with_fallback(client, prompt: str, temperature: float = 0.2):
+    last_err = ""
+    for model_name in GEMINI_MODELS:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=temperature,
+                ),
+            )
+            return json.loads(response.text), None
+        except Exception as exc:
+            last_err = str(exc)
+            continue
+    return None, last_err
+
 # -----------------------------------------------------------------------------
-# GLOBAL DATA FETCHERS
+# GLOBAL DATA FETCHERS WITH PAGINATION (ACCESS ALL 12,000+ RECORDS)
 # -----------------------------------------------------------------------------
 @st.cache_data(ttl=1800, show_spinner=False)
-def fetch_clinical_trials(condition: str, intervention: str, country: str, status_filter: str, page_size: int = 50):
+def fetch_clinical_trials(
+    condition: str,
+    intervention: str,
+    country: str,
+    status_filter: str,
+    page_size: int = 50,
+    page_token: str = "",
+):
     url = "https://clinicaltrials.gov/api/v2/studies"
     params = {
         "format": "json",
@@ -164,6 +193,8 @@ def fetch_clinical_trials(condition: str, intervention: str, country: str, statu
         params["query.locn"] = country.strip()
     if status_filter and status_filter != "All Statuses":
         params["filter.overallStatus"] = status_filter
+    if page_token:
+        params["pageToken"] = page_token
 
     try:
         resp = requests.get(url, params=params, timeout=22)
@@ -171,6 +202,7 @@ def fetch_clinical_trials(condition: str, intervention: str, country: str, statu
         data = resp.json()
         studies = data.get("studies", [])
         total_count = data.get("totalCount", len(studies))
+        next_token = data.get("nextPageToken", "")
         parsed = []
 
         for s in studies:
@@ -244,13 +276,13 @@ def fetch_clinical_trials(condition: str, intervention: str, country: str, statu
                 "Official URL": f"https://clinicaltrials.gov/study/{nct_id}",
             })
 
-        return parsed, total_count, None
+        return parsed, total_count, next_token, None
     except Exception as exc:
-        return [], 0, f"ClinicalTrials.gov API error: {exc}"
+        return [], 0, "", f"ClinicalTrials.gov API error: {exc}"
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def fetch_openalex_global_trials(condition: str, intervention: str, country: str, limit: int = 25):
+def fetch_openalex_global_trials(condition: str, intervention: str, country: str, limit: int = 50, page: int = 1):
     query_parts = [p for p in [condition.strip(), intervention.strip(), "clinical trial"] if p]
     if country.strip() and country.strip().lower() not in ("all", "worldwide", "all countries"):
         query_parts.append(country.strip())
@@ -260,6 +292,7 @@ def fetch_openalex_global_trials(condition: str, intervention: str, country: str
     params = {
         "search": search_str,
         "per-page": limit,
+        "page": page,
         "sort": "publication_date:desc",
     }
     try:
@@ -341,11 +374,10 @@ def check_pubmed_publication(nct_id: str):
 def run_gemini_synthesis(trials: list, query_context: str):
     client = get_gemini_client()
     if not client:
-        return None, "AI Synthesis is in standby mode (configure GEMINI_API_KEY in Streamlit Secrets to enable deep AI synthesis)."
+        return None, "AI Synthesis is in standby mode (add GEMINI_API_KEY in Streamlit Secrets to enable deep AI synthesis)."
 
-    compact_records = []
-    for t in trials[:20]:
-        compact_records.append({
+    compact_records = [
+        {
             "nct_id": t["NCT ID"],
             "title": t["Title"],
             "status": t["Status"],
@@ -356,7 +388,9 @@ def run_gemini_synthesis(trials: list, query_context: str):
             "countries": t["Countries"],
             "why_stopped": t["Why Stopped"],
             "primary_outcomes": t["Primary Outcomes"],
-        })
+        }
+        for t in trials[:20]
+    ]
 
     prompt = f"""
 You are a senior global clinical research analyst. Analyze these verified worldwide ClinicalTrials.gov records for query: "{query_context}".
@@ -369,18 +403,10 @@ Return a strict JSON object with these keys:
 Data:
 {json.dumps(compact_records)}
 """
-    try:
-        response = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                temperature=0.2,
-            ),
-        )
-        return json.loads(response.text), None
-    except Exception as exc:
-        return None, f"AI synthesis note: {exc}"
+    parsed, err = generate_json_with_fallback(client, prompt, temperature=0.2)
+    if parsed:
+        return parsed, None
+    return None, f"AI synthesis note: {err}"
 
 
 def run_eligibility_matcher(trials: list, age: int, gender: str, profile_notes: str):
@@ -389,15 +415,15 @@ def run_eligibility_matcher(trials: list, age: int, gender: str, profile_notes: 
     target_trials = recruiting[:10] if recruiting else trials[:8]
 
     if not client:
-        fallback = []
-        for t in target_trials:
-            fallback.append({
+        return [
+            {
                 "nct_id": t["NCT ID"],
                 "title": t["Title"],
                 "verdict": "Review Protocol",
                 "reason": f"Age window: {t['Min Age']} to {t['Max Age']} | Sex: {t['Sex']}. Verify lab criteria in protocol.",
-            })
-        return fallback
+            }
+            for t in target_trials
+        ]
 
     payload = [
         {
@@ -424,18 +450,8 @@ Return a JSON array of objects, each with:
 Trials:
 {json.dumps(payload)}
 """
-    try:
-        response = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                temperature=0.1,
-            ),
-        )
-        return json.loads(response.text)
-    except Exception:
-        return []
+    parsed, _ = generate_json_with_fallback(client, prompt, temperature=0.1)
+    return parsed if isinstance(parsed, list) else []
 
 
 def generate_bibtex(trials: list) -> str:
@@ -475,6 +491,14 @@ st.markdown(
 )
 
 # -----------------------------------------------------------------------------
+# SESSION STATE FOR PAGINATION
+# -----------------------------------------------------------------------------
+if "page_tokens" not in st.session_state:
+    st.session_state["page_tokens"] = [""]
+if "current_page_idx" not in st.session_state:
+    st.session_state["current_page_idx"] = 0
+
+# -----------------------------------------------------------------------------
 # WORLDWIDE SEARCH & FILTER BAR
 # -----------------------------------------------------------------------------
 with st.form("search_form", clear_on_submit=False):
@@ -506,23 +530,33 @@ with st.form("search_form", clear_on_submit=False):
 
     b1, b2, b3 = st.columns([1.2, 1.4, 3.4])
     with b1:
-        max_results = st.selectbox("Batch Size", [25, 50, 100], index=1)
+        max_results = st.selectbox("Records Per Page", [25, 50, 100], index=1)
     with b2:
         enable_ai = st.checkbox("Enable AI Deep Synthesis", value=True)
     with b3:
         st.write("")
         submitted = st.form_submit_button("🌍 Mine Worldwide Clinical Data", use_container_width=True, type="primary")
 
-if "trials_data" not in st.session_state or submitted:
-    with st.spinner("Mining live global clinical registries & OpenAlex worldwide research..."):
-        trials_list, total_available, err_msg = fetch_clinical_trials(
-            condition_input, intervention_input, country_input, status_input, max_results
+if submitted:
+    st.session_state["page_tokens"] = [""]
+    st.session_state["current_page_idx"] = 0
+    st.session_state["trigger_fetch"] = True
+
+if "trials_data" not in st.session_state or st.session_state.get("trigger_fetch"):
+    st.session_state["trigger_fetch"] = False
+    page_idx = st.session_state["current_page_idx"]
+    active_token = st.session_state["page_tokens"][page_idx]
+
+    with st.spinner(f"Mining global clinical registries (Page {page_idx + 1})..."):
+        trials_list, total_available, next_tok, err_msg = fetch_clinical_trials(
+            condition_input, intervention_input, country_input, status_input, max_results, active_token
         )
         openalex_rows, openalex_total = fetch_openalex_global_trials(
-            condition_input, intervention_input, country_input, limit=25
+            condition_input, intervention_input, country_input, limit=50, page=page_idx + 1
         )
         st.session_state["trials_data"] = trials_list
         st.session_state["total_available"] = total_available
+        st.session_state["next_token"] = next_tok
         st.session_state["openalex_data"] = openalex_rows
         st.session_state["openalex_total"] = openalex_total
         st.session_state["search_error"] = err_msg
@@ -539,6 +573,7 @@ if "trials_data" not in st.session_state or submitted:
 
 trials = st.session_state.get("trials_data", [])
 total_available = st.session_state.get("total_available", 0)
+next_token = st.session_state.get("next_token", "")
 openalex_rows = st.session_state.get("openalex_data", [])
 openalex_total = st.session_state.get("openalex_total", 0)
 search_error = st.session_state.get("search_error")
@@ -565,7 +600,7 @@ kpis = [
     (k1, "Global Registry Trials", f"{total_available:,}"),
     (k2, "OpenAlex Global Papers", f"{openalex_total:,}"),
     (k3, "Countries in Batch", f"{unique_countries}"),
-    (k4, "Recruiting Globally", f"{recruiting_count}"),
+    (k4, "Recruiting in Batch", f"{recruiting_count}"),
     (k5, "Enrolled Subjects", f"{total_patients:,}"),
 ]
 for col, label, val in kpis:
@@ -578,7 +613,7 @@ for col, label, val in kpis:
 st.write("")
 
 # -----------------------------------------------------------------------------
-# MAIN 6-TAB GLOBAL WORKSPACE (INCLUDING ABOUT, PRIVACY & DISCLAIMER)
+# MAIN 6-TAB GLOBAL WORKSPACE
 # -----------------------------------------------------------------------------
 tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "📋 Registry Matrix & Protocol",
@@ -589,7 +624,7 @@ tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "ℹ️ About, Privacy & Disclaimer",
 ])
 
-# === TAB 1: EVIDENCE MATRIX & IN-APP PROTOCOL VIEWER ===
+# === TAB 1: EVIDENCE MATRIX, PAGINATION & IN-APP PROTOCOL VIEWER ===
 with tab1:
     ai_synthesis = st.session_state.get("ai_synthesis")
     ai_warning = st.session_state.get("ai_warning")
@@ -610,81 +645,113 @@ with tab1:
         st.caption(f"ℹ️ {ai_warning}")
 
     if not df.empty:
-        st.subheader(f"Structured Trial Registry Table (Showing {len(df)} of {total_available:,} Global Trials)")
+        page_idx = st.session_state["current_page_idx"]
+        start_num = page_idx * max_results + 1
+        end_num = start_num + len(df) - 1
+
+        st.subheader(f"Structured Trial Registry Table (Records {start_num}–{end_num} of {total_available:,} Global Trials)")
+
+        # Instant in-table keyword filter
+        table_filter = st.text_input(
+            "Filter current batch by keyword (Sponsor, Drug, Country, Phase, or NCT ID):",
+            value="",
+            placeholder="Type e.g. PHASE3, Pfizer, India, Metformin...",
+        )
+        filtered_df = df.copy()
+        if table_filter.strip():
+            mask = filtered_df.apply(
+                lambda row: table_filter.strip().lower() in str(row.values).lower(), axis=1
+            )
+            filtered_df = filtered_df[mask]
+
         display_cols = ["NCT ID", "Title", "Status", "Phase", "Enrollment", "Interventions", "Sponsor", "Countries"]
         st.dataframe(
-            df[display_cols],
+            filtered_df[display_cols],
             use_container_width=True,
             hide_index=True,
-            height=350,
+            height=360,
         )
 
-        exp1, exp2, _ = st.columns([1.2, 1.2, 3])
-        with exp1:
-            export_df = df.drop(columns=["India Centers", "Countries Raw"])
+        # Pagination + Export Controls
+        pg1, pg2, pg3, pg4 = st.columns([1.1, 1.1, 1.3, 1.3])
+        with pg1:
+            if st.button("⬅️ Previous Batch", disabled=(page_idx == 0), use_container_width=True):
+                st.session_state["current_page_idx"] = page_idx - 1
+                st.session_state["trigger_fetch"] = True
+                st.rerun()
+        with pg2:
+            if st.button("➡️ Next Batch", disabled=(not next_token), use_container_width=True):
+                if len(st.session_state["page_tokens"]) <= page_idx + 1:
+                    st.session_state["page_tokens"].append(next_token)
+                st.session_state["current_page_idx"] = page_idx + 1
+                st.session_state["trigger_fetch"] = True
+                st.rerun()
+        with pg3:
+            export_df = filtered_df.drop(columns=["India Centers", "Countries Raw"])
             csv_bytes = export_df.to_csv(index=False).encode("utf-8")
             st.download_button(
-                "⬇️ Download Worldwide CSV",
+                f"⬇️ Download CSV ({len(filtered_df)})",
                 data=csv_bytes,
-                file_name=f"ClinTrialMine_Global_{datetime.now().strftime('%Y%m%d')}.csv",
+                file_name=f"ClinTrialMine_Page{page_idx + 1}_{datetime.now().strftime('%Y%m%d')}.csv",
                 mime="text/csv",
                 use_container_width=True,
             )
-        with exp2:
-            bib_text = generate_bibtex(trials).encode("utf-8")
+        with pg4:
+            bib_text = generate_bibtex(filtered_df.to_dict(orient="records")).encode("utf-8")
             st.download_button(
-                "📚 Export BibTeX Citations",
+                "📚 Export BibTeX",
                 data=bib_text,
-                file_name=f"ClinTrialMine_Global_{datetime.now().strftime('%Y%m%d')}.bib",
+                file_name=f"ClinTrialMine_Page{page_idx + 1}_{datetime.now().strftime('%Y%m%d')}.bib",
                 mime="text/plain",
                 use_container_width=True,
             )
 
         st.divider()
         st.subheader("🔎 In-App Trial Protocol Reader")
-        selected_nct = st.selectbox(
-            "Select any trial to inspect full protocol, endpoints, and eligibility inside the app:",
-            options=df["NCT ID"].tolist(),
-            format_func=lambda x: f"{x} — {df.loc[df['NCT ID'] == x, 'Title'].values[0][:85]}...",
-        )
+        if not filtered_df.empty:
+            selected_nct = st.selectbox(
+                "Select any trial to inspect full protocol, endpoints, and eligibility inside the app:",
+                options=filtered_df["NCT ID"].tolist(),
+                format_func=lambda x: f"{x} — {filtered_df.loc[filtered_df['NCT ID'] == x, 'Title'].values[0][:85]}...",
+            )
 
-        row = df[df["NCT ID"] == selected_nct].iloc[0]
-        status_pill = (
-            "pill-green" if row["Status"] == "RECRUITING"
-            else "pill-blue" if row["Status"] == "COMPLETED"
-            else "pill-red" if row["Status"] in ("TERMINATED", "WITHDRAWN", "SUSPENDED")
-            else "pill-amber"
-        )
+            row = filtered_df[filtered_df["NCT ID"] == selected_nct].iloc[0]
+            status_pill = (
+                "pill-green" if row["Status"] == "RECRUITING"
+                else "pill-blue" if row["Status"] == "COMPLETED"
+                else "pill-red" if row["Status"] in ("TERMINATED", "WITHDRAWN", "SUSPENDED")
+                else "pill-amber"
+            )
 
-        st.markdown(
-            f"""
-            <div class="trial-card">
-                <span class="pill {status_pill}">{row['Status']}</span>
-                <span class="pill pill-blue">{row['Phase']}</span>
-                <span class="pill pill-amber">N = {row['Enrollment']:,}</span>
-                <h4 style="margin:8px 0 6px 0; color:#f8fafc;">{row['Title']}</h4>
-                <p style="margin:0; color:#94a3b8; font-size:0.9rem;">
-                    <b>Sponsor:</b> {row['Sponsor']} ({row['Sponsor Type']}) &nbsp;|&nbsp;
-                    <b>Countries:</b> {row['Countries']} &nbsp;|&nbsp;
-                    <b>Start:</b> {row['Start Date']}
-                </p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+            st.markdown(
+                f"""
+                <div class="trial-card">
+                    <span class="pill {status_pill}">{row['Status']}</span>
+                    <span class="pill pill-blue">{row['Phase']}</span>
+                    <span class="pill pill-amber">N = {row['Enrollment']:,}</span>
+                    <h4 style="margin:8px 0 6px 0; color:#f8fafc;">{row['Title']}</h4>
+                    <p style="margin:0; color:#94a3b8; font-size:0.9rem;">
+                        <b>Sponsor:</b> {row['Sponsor']} ({row['Sponsor Type']}) &nbsp;|&nbsp;
+                        <b>Countries:</b> {row['Countries']} &nbsp;|&nbsp;
+                        <b>Start:</b> {row['Start Date']}
+                    </p>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
 
-        p1, p2 = st.columns(2)
-        with p1:
-            st.markdown("**Interventions & Arms:**")
-            st.write(row["Interventions"])
-            st.markdown("**Primary Outcome Measures:**")
-            st.write(row["Primary Outcomes"])
-            st.markdown("**Study Summary:**")
-            st.write(row["Brief Summary"])
-        with p2:
-            st.markdown(f"**Eligibility Criteria (Age: {row['Min Age']} – {row['Max Age']} | Sex: {row['Sex']}):**")
-            st.text_area("Protocol Criteria", value=row["Eligibility Criteria"], height=230, disabled=True, label_visibility="collapsed")
-            st.markdown(f"🔗 Official Registry Record: [{row['NCT ID']}]({row['Official URL']})")
+            p1, p2 = st.columns(2)
+            with p1:
+                st.markdown("**Interventions & Arms:**")
+                st.write(row["Interventions"])
+                st.markdown("**Primary Outcome Measures:**")
+                st.write(row["Primary Outcomes"])
+                st.markdown("**Study Summary:**")
+                st.write(row["Brief Summary"])
+            with p2:
+                st.markdown(f"**Eligibility Criteria (Age: {row['Min Age']} – {row['Max Age']} | Sex: {row['Sex']}):**")
+                st.text_area("Protocol Criteria", value=row["Eligibility Criteria"], height=230, disabled=True, label_visibility="collapsed")
+                st.markdown(f"🔗 Official Registry Record: [{row['NCT ID']}]({row['Official URL']})")
 
 # === TAB 2: OPENALEX GLOBAL LITERATURE ===
 with tab2:
@@ -783,7 +850,7 @@ with tab4:
                 hide_index=True,
             )
         else:
-            st.success("None of the retrieved trials in this sample were terminated or withdrawn early.")
+            st.success("None of the retrieved trials in this batch were terminated or withdrawn early.")
 
         st.divider()
         st.subheader("📰 Publication Truth-Gap Radar (Completed Trials vs. PubMed)")
